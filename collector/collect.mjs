@@ -11,6 +11,7 @@ const MINUTES = +(process.env.CROWD_MINUTES || 7), PLATFORMS = (process.env.CROW
 const ROUTE = { tr1: 'europe', euw1: 'europe', eun1: 'europe', ru: 'europe', me1: 'europe', na1: 'americas', br1: 'americas', la1: 'americas', la2: 'americas', kr: 'asia', jp1: 'asia', oc1: 'sea', sg2: 'sea', tw2: 'sea', vn2: 'sea' };
 if (!KEY) { console.error('RIOT_KEY is missing'); process.exit(1); }
 const deadline = Date.now() + MINUTES * 60e3;
+const FOCUS = (process.env.CROWD_FOCUS ?? 'tr1').split(',');
 
 const limits = new Map(), stats = {}, why = {}, modes = {}, shape = {};
 async function riot(host, path) {
@@ -54,18 +55,21 @@ async function region(routing, platforms) {
 
 async function seed(routing, platforms, people) {
   // The very best players mostly play ranked. Players from every rank are mixed in: many of them play Mayhem and Arena.
-  const pick = (l, n) => l.sort(() => Math.random() - 0.5).slice(0, n);
+  const pick = (l, n) => l.sort(() => Math.random() - 0.5).slice(0, n), first = [];
   for (const p of platforms) {
+    // Turkey (the owner's server) plays a lot of Mayhem: more players from every rank there, and they are asked first.
+    const focus = FOCUS.includes(p), into = focus ? first : people;
     for (const tier of ['challengerleagues', 'grandmasterleagues', 'masterleagues']) {
       const l = await riot(p, `/lol/league/v4/${tier}/by-queue/RANKED_SOLO_5x5`).catch((e) => { console.error(e.message); return null; });
-      for (const e of pick(l?.entries ?? [], 80)) if (e.puuid) people.push(e.puuid);
+      for (const e of pick(l?.entries ?? [], 80)) if (e.puuid) into.push(e.puuid);
     }
-    for (const tier of pick(['DIAMOND', 'EMERALD', 'PLATINUM', 'GOLD', 'SILVER', 'BRONZE'], 4)) {
+    for (const tier of pick(['DIAMOND', 'EMERALD', 'PLATINUM', 'GOLD', 'SILVER', 'BRONZE', 'IRON'], focus ? 7 : 4)) for (let k = 0; k < (focus ? 2 : 1); k++) {
       const l = await riot(p, `/lol/league/v4/entries/RANKED_SOLO_5x5/${tier}/${pick(['I', 'II', 'III', 'IV'], 1)[0]}?page=${1 + Math.floor(Math.random() * 5)}`).catch(() => null);
-      for (const e of pick(Array.isArray(l) ? l : [], 120)) if (e.puuid) people.push(e.puuid);
+      for (const e of pick(Array.isArray(l) ? l : [], focus ? 200 : 120)) if (e.puuid) into.push(e.puuid);
     }
   }
   people.sort(() => Math.random() - 0.5);
+  people.unshift(...pick(first, first.length));
   // Optional starting players by Riot ID (secret CROWD_SEEDS, "name#tag,name#tag"): people who play these modes a lot.
   for (const id of (process.env.CROWD_SEEDS || '').split(',').map((x) => x.trim()).filter(Boolean)) {
     const [name, tag] = id.split('#'), a = name && tag ? await riot(routing === 'sea' ? 'asia' : routing, `/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(name)}/${encodeURIComponent(tag)}`) : null;

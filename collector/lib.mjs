@@ -5,7 +5,9 @@
 export const QUEUES = { mayhem: [2400, 3270], arena: [1750, 1740, 1700, 1710] };
 export const modeOfQueue = (q) => Object.keys(QUEUES).find((m) => QUEUES[m].includes(q)) ?? null;
 // Riot gives these modes new queue numbers now and then, but the mode name stays: KIWI is Mayhem, CHERRY is Arena.
-export const modeOfMatch = (info) => ({ KIWI: 'mayhem', CHERRY: 'arena' })[info?.gameMode] ?? modeOfQueue(info?.queueId);
+// An ARAM game where players picked cards is Mayhem too, whatever its queue number.
+export const modeOfMatch = (info) => ({ KIWI: 'mayhem', CHERRY: 'arena' })[info?.gameMode] ?? modeOfQueue(info?.queueId)
+  ?? (info?.gameMode === 'ARAM' && info.participants?.some((p) => p.playerAugment1) ? 'mayhem' : null);
 export const patchOf = (gameVersion) => (/^(\d+)\.(\d+)\./.exec(gameVersion ?? '') ?? []).slice(1, 3).join('.') || null;
 // Arena items have their own ids (3157 -> 223157). Count them under the normal id.
 const base = (id) => (id > 220000 && id < 230000 ? id - 220000 : id);
