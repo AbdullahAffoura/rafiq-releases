@@ -1,0 +1,90 @@
+# Learns from everyone's Arena, ARAM: Mayhem and TFT games every 10 minutes and publishes letters (no numbers, no players)
+# to the data branch, where the Rafiq app reads them. The code in collector/ is copied from the private repo rafik.gg.
+# Secrets: RIOT_KEY (League key). Optional: TFT_RIOT_KEY (a key registered for TFT), CROWD_SEEDS (Riot IDs, "name#tag,...").
+# What was collected so far is kept between runs in this repo's Actions cache, encrypted with the Riot key.
+name: Crowd letters
+on:
+  schedule: [{ cron: '*/10 * * * *' }]
+  workflow_dispatch:
+    inputs:
+      minutes: { description: 'How long to collect (minutes)', default: '7' }
+concurrency: { group: crowd, cancel-in-progress: false }
+permissions: { contents: write, actions: write }
+jobs:
+  lol:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env: { HAS_KEY: "${{ secrets.RIOT_KEY != '' }}", K: '${{ secrets.RIOT_KEY }}', GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_KEY == 'true'
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        if: env.HAS_KEY == 'true'
+        with: { path: crowd-state.enc, key: 'lol-${{ github.run_id }}', restore-keys: lol- }
+      - name: Collect Arena and Mayhem matches
+        if: env.HAS_KEY == 'true'
+        env: { RIOT_KEY: '${{ secrets.RIOT_KEY }}', CROWD_SEEDS: '${{ secrets.CROWD_SEEDS }}', CROWD_MINUTES: "${{ inputs.minutes || '7' }}" }
+        run: |
+          if [ -f crowd-state.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K -in crowd-state.enc | gunzip > crowd-state.json || rm -f crowd-state.json; fi
+          node collector/collect.mjs crowd-state.json crowd.json
+          gzip -c crowd-state.json | openssl enc -aes-256-cbc -pbkdf2 -pass env:K -out crowd-state.enc
+      - uses: actions/cache/save@v4
+        if: env.HAS_KEY == 'true' && hashFiles('crowd-state.enc') != ''
+        with: { path: crowd-state.enc, key: 'lol-${{ github.run_id }}' }
+      - name: Drop old copies of the state
+        if: env.HAS_KEY == 'true'
+        run: gh cache list -R "$GITHUB_REPOSITORY" --key lol- --sort created_at --order desc --limit 100 --json id -q '.[3:][].id' | xargs -r -n1 gh cache delete -R "$GITHUB_REPOSITORY" || true
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KEY == 'true'
+        with: { name: lol, path: crowd.json, retention-days: 1, if-no-files-found: ignore }
+  tft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env: { HAS_KEY: "${{ secrets.TFT_RIOT_KEY != '' }}", K: '${{ secrets.TFT_RIOT_KEY }}', GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_KEY == 'true'
+        with: { node-version: 22 }
+      - uses: actions/cache/restore@v4
+        if: env.HAS_KEY == 'true'
+        with: { path: tft-state.enc, key: 'tft-${{ github.run_id }}', restore-keys: tft- }
+      - name: Collect TFT matches
+        if: env.HAS_KEY == 'true'
+        env: { TFT_RIOT_KEY: '${{ secrets.TFT_RIOT_KEY }}', TFT_MINUTES: "${{ inputs.minutes || '7' }}" }
+        run: |
+          if [ -f tft-state.enc ]; then openssl enc -d -aes-256-cbc -pbkdf2 -pass env:K -in tft-state.enc | gunzip > tft-state.json || rm -f tft-state.json; fi
+          node collector/tft.mjs tft-state.json tft.json
+          if [ -f tft-state.json ]; then gzip -c tft-state.json | openssl enc -aes-256-cbc -pbkdf2 -pass env:K -out tft-state.enc; fi
+      - uses: actions/cache/save@v4
+        if: env.HAS_KEY == 'true' && hashFiles('tft-state.enc') != ''
+        with: { path: tft-state.enc, key: 'tft-${{ github.run_id }}' }
+      - name: Drop old copies of the state
+        if: env.HAS_KEY == 'true'
+        run: gh cache list -R "$GITHUB_REPOSITORY" --key tft- --sort created_at --order desc --limit 100 --json id -q '.[3:][].id' | xargs -r -n1 gh cache delete -R "$GITHUB_REPOSITORY" || true
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KEY == 'true'
+        with: { name: tft, path: tft.json, retention-days: 1, if-no-files-found: ignore }
+  publish:
+    needs: [lol, tft]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: new, merge-multiple: true }
+        continue-on-error: true
+      - name: Publish the letters for the app
+        run: |
+          ls new 2>/dev/null | grep -q json || { echo 'nothing new'; exit 0; }
+          git clone -q --depth 1 --branch data "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" pub 2>/dev/null || mkdir pub
+          mkdir out && cp pub/*.json out/ 2>/dev/null || true
+          cp new/*.json out/
+          # One fresh commit each time, so ten-minute updates don't pile up history.
+          cd out && git init -q -b data && git add -A
+          git -c user.name='Rafiq data' -c user.email='actions@users.noreply.github.com' commit -qm "Letters $(date -u '+%F %H:%M')"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" data
