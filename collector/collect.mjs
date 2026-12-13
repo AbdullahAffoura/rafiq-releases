@@ -4,13 +4,13 @@
 // Needs RIOT_KEY. Usage: node tools/crowd/collect.mjs <state.json> <out.json>
 // Players are only used to find more matches: none is published. The state file is kept encrypted in GitHub's cache.
 import fs from 'node:fs';
-import { addMatch, emptyTally, Limiter, modeOfMatch, publish, QUEUES } from './lib.mjs';
+import { addMatch, emptyTally, Limiter, modeOfMatch, modeOfQueue, publish, QUEUES } from './lib.mjs';
 
 const KEY = process.env.RIOT_KEY, [statePath = 'crowd-state.json', outPath = 'crowd.json'] = process.argv.slice(2);
 const MINUTES = +(process.env.CROWD_MINUTES || 7), PLATFORMS = (process.env.CROWD_PLATFORMS || 'tr1,euw1,eun1,na1,kr').split(',');
 const ROUTE = { tr1: 'europe', euw1: 'europe', eun1: 'europe', ru: 'europe', me1: 'europe', na1: 'americas', br1: 'americas', la1: 'americas', la2: 'americas', kr: 'asia', jp1: 'asia', oc1: 'sea', sg2: 'sea', tw2: 'sea', vn2: 'sea' };
 if (!KEY) { console.error('RIOT_KEY is missing'); process.exit(1); }
-const deadline = Date.now() + MINUTES * 60e3;
+const deadline = Date.now() + MINUTES * 60e3, TRY_MAYHEM = process.env.CROWD_MAYHEM === '1';
 const FOCUS = (process.env.CROWD_FOCUS ?? 'tr1').split(',');
 
 const limits = new Map(), stats = {}, why = {}, modes = {}, shape = {};
@@ -88,7 +88,11 @@ async function seed(routing, platforms, people) {
 
 async function collect(routing, people, asked) {
   const since = Math.floor(Date.now() / 1000) - 14 * 86400;
-  let added = 0, n = 0, queues = state.live[routing] ?? [...QUEUES.mayhem, ...QUEUES.arena];
+  // Riot keeps Mayhem matches private: they never appear in a player's list and reading one by id is refused (403).
+  // Riot staff: "they don't want people generating win rates for their fun mode" (developer-relations issues 1109, 1204).
+  // So only Arena is asked for, which also leaves more calls for Arena. Set CROWD_MAYHEM=1 to try again if Riot opens them.
+  const wanted = (q) => QUEUES.arena.includes(q) || (TRY_MAYHEM && QUEUES.mayhem.includes(q));
+  let added = 0, n = 0, queues = (state.live[routing] ?? [...QUEUES.mayhem, ...QUEUES.arena]).filter((q) => wanted(q) || !modeOfQueue(q));
   const mayhemQueues = new Set();
   const found = Object.fromEntries(queues.map((q) => [q, 0]));
   while (people.length && Date.now() < deadline) {
@@ -98,10 +102,10 @@ async function collect(routing, people, asked) {
     asked.add(who); n++;
     // Once enough players were asked, stop asking for queue numbers that never had a game: each one costs a call per player.
     // The short list is kept for the next runs (until the patch changes).
-    if (!state.live[routing] && n === 60 && Object.values(found).some(Boolean)) { queues = state.live[routing] = queues.filter((q) => found[q] || QUEUES.mayhem.includes(q)); console.log(`${routing}: live queues ${queues.join(', ')}`); }
+    if (!state.live[routing] && n === 60 && Object.values(found).some(Boolean)) { queues = state.live[routing] = queues.filter((q) => found[q] || (TRY_MAYHEM && QUEUES.mayhem.includes(q))); console.log(`${routing}: live queues ${queues.join(', ')}`); }
     // Now and then look at a player's latest games of any kind: that finds a new queue number for Mayhem or Arena.
     // Until Mayhem games turn up, look at more players' latest games: they also show which players to follow.
-    const noMayhem = !queues.some((q) => QUEUES.mayhem.includes(q) || mayhemQueues.has(q)) || QUEUES.mayhem.concat([...mayhemQueues]).every((q) => !found[q]);
+    const noMayhem = TRY_MAYHEM && !queues.some((q) => QUEUES.mayhem.includes(q) || mayhemQueues.has(q)) || QUEUES.mayhem.concat([...mayhemQueues]).every((q) => !found[q]);
     if ((n <= 20 && n % 4 === 1) || (noMayhem && n <= 400 && n % 2 === 0)) {
       for (const id of ((await riot(routing, `/lol/match/v5/matches/by-puuid/${who}/ids?count=8`)) ?? []).filter((x) => !seen.has(x)).slice(0, 3)) {
         const m = await riot(routing, `/lol/match/v5/matches/${id}`), q = m?.info?.queueId, k = `${m?.info?.gameMode}/${q}`;
