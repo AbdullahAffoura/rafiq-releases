@@ -1,6 +1,7 @@
 # Plays the whole Rafiq app on a real Windows machine, with a stand-in League client and match (tools/mock.js in rafik.gg):
 # find match, automatic accept, ban, pick and lock, ARAM bench, Arena and Mayhem cards read from the screen, the overlay
-# with End and Delete, TFT, the review after a match, then the built app itself. The screen is 2560x1440, like the owner's.
+# with End and Delete, TFT, the review after a match, then the built app itself. The screen is 2560x1440 like the owner's
+# when GitHub's machine allows it, else 1920x1080.
 # It runs here because public repos get GitHub's Windows machines free; the private repo gets 2,000 minutes a month.
 # The code is fetched from the private repo for the run only and is not published. Only pass/fail lines show here.
 # Pictures, log.txt and the summary go to the branch `test-results` of rafik.gg, and the result shows on its pull request.
@@ -118,6 +119,6 @@ jobs:
         env: { GH_TOKEN: '${{ secrets.SOURCE_TOKEN }}' }
         run: |
           ok=$([ "${{ steps.play.outcome }}" = success ] && [ "${{ steps.packaged.outcome }}" = success ] && echo success || echo failure)
-          p=$(cat shots/e2e.txt shots/packaged.txt 2>/dev/null | grep -c '^PASS'); f=$(cat shots/e2e.txt shots/packaged.txt 2>/dev/null | grep -c '^FAIL')
+          p=$(cat shots/e2e.txt shots/packaged.txt 2>/dev/null | grep -c '^PASS' || true); f=$(cat shots/e2e.txt shots/packaged.txt 2>/dev/null | grep -c '^FAIL' || true)
           gh api repos/$SRC/statuses/$FULL_SHA -f state=$ok -f context='Whole app on Windows' -f description="${p:-0} passed, ${f:-0} failed (pictures on branch test-results)" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
           [ $ok = success ]
