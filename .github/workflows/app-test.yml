@@ -1,0 +1,123 @@
+# Plays the whole Rafiq app on a real Windows machine, with a stand-in League client and match (tools/mock.js in rafik.gg):
+# find match, automatic accept, ban, pick and lock, ARAM bench, Arena and Mayhem cards read from the screen, the overlay
+# with End and Delete, TFT, the review after a match, then the built app itself. The screen is 2560x1440, like the owner's.
+# It runs here because public repos get GitHub's Windows machines free; the private repo gets 2,000 minutes a month.
+# The code is fetched from the private repo for the run only and is not published. Only pass/fail lines show here.
+# Pictures, log.txt and the summary go to the branch `test-results` of rafik.gg, and the result shows on its pull request.
+# Started by rafik.gg (.github/workflows/e2e.yml) with the commit to test. Secret: SOURCE_TOKEN (rafik.gg: contents read
+# and write, commit statuses read and write).
+name: Whole app on Windows
+run-name: 'Whole app ${{ github.event.client_payload.sha || inputs.sha }}'
+on:
+  repository_dispatch:
+    types: [app-test]
+  workflow_dispatch:
+    inputs:
+      sha: { description: 'rafik.gg commit or branch to test', required: true, default: main }
+concurrency: { group: 'app-test-${{ github.event.client_payload.ref || inputs.sha }}', cancel-in-progress: true }
+permissions: { contents: read }
+env:
+  SHA: '${{ github.event.client_payload.sha || inputs.sha }}'
+  SRC: AbdullahAffoura/rafik.gg
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - name: Tell the pull request it started
+        shell: bash
+        env: { GH_TOKEN: '${{ secrets.SOURCE_TOKEN }}' }
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::The SOURCE_TOKEN secret is missing."; exit 1; }
+          sha=$(gh api repos/$SRC/commits/$SHA --jq .sha); echo "FULL_SHA=$sha" >> "$GITHUB_ENV"
+          gh api repos/$SRC/statuses/$sha -f state=pending -f context='Whole app on Windows' -f description='Playing through the app' -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+      - uses: actions/checkout@v4
+        with: { repository: AbdullahAffoura/rafik.gg, ref: '${{ env.FULL_SHA }}', token: '${{ secrets.SOURCE_TOKEN }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      # Text recognition for Arabic takes ~13 minutes to add, so it starts first and the screen and build happen meanwhile.
+      - name: Start adding Arabic text recognition
+        shell: powershell
+        run: |
+          Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-Command',"Add-WindowsCapability -Online -Name 'Language.OCR~~~ar-SA~0.0.1.0' *> '$env:RUNNER_TEMP\ocr.txt'; 'done' | Out-File '$env:RUNNER_TEMP\ocr-done.txt'"
+      - name: Screen 2560x1440
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public static class D {
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)] public struct M {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string n; public short a, b, s, e; public int f; public int x, y, o, fo;
+              public short c, d, yr, t, co; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string fn; public short lp; public int bpp, w, h, fl, fr, im, mt, dt, r1, r2, pw, ph; }
+            [DllImport("user32.dll")] public static extern int ChangeDisplaySettings(ref M m, int f);
+          }
+          '@
+          foreach ($r in @(@(2560, 1440), @(1920, 1080))) { $m = New-Object D+M; $m.s = [Runtime.InteropServices.Marshal]::SizeOf($m); $m.w = $r[0]; $m.h = $r[1]; $m.f = 0x180000; if ([D]::ChangeDisplaySettings([ref]$m, 0) -eq 0) { break } }
+          Add-Type -AssemblyName System.Windows.Forms; "screen: " + [Windows.Forms.Screen]::PrimaryScreen.Bounds
+      - name: Build the app
+        id: build
+        continue-on-error: true
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+        run: npx electron-builder --win --dir --publish never
+      - name: Wait for Arabic text recognition
+        continue-on-error: true
+        shell: powershell
+        run: |
+          for ($i = 0; $i -lt 120 -and -not (Test-Path "$env:RUNNER_TEMP\ocr-done.txt"); $i++) { Start-Sleep 10 }
+          Get-Content "$env:RUNNER_TEMP\ocr.txt" -ErrorAction SilentlyContinue
+          Add-Type -AssemblyName System.Runtime.WindowsRuntime
+          [void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+          "OCR languages: " + (([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object LanguageTag) -join ', ')
+      - name: Play through the app
+        id: play
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          # Pictures of the whole Windows screen every 15 s, to see where the overlay really is.
+          $cam = Start-Job -ArgumentList (Resolve-Path shots).Path -ScriptBlock { param($dir)
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            for ($i = 1; $i -le 40; $i++) { Start-Sleep 15; try { $b = [Windows.Forms.SystemInformation]::VirtualScreen; $p = New-Object Drawing.Bitmap $b.Width, $b.Height; $g = [Drawing.Graphics]::FromImage($p); $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $p.Save("$dir\desktop-$('{0:d2}' -f $i).png"); $g.Dispose(); $p.Dispose() } catch {} } }
+          npx electron tools/e2e.js shots 2>&1 | Tee-Object shots/e2e.txt
+          $code = $LASTEXITCODE; Stop-Job $cam; Remove-Job $cam -Force
+          exit $code
+      - name: The built app
+        id: packaged
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        env: { SCANLOG: 'shots/packaged-scans.txt' }
+        run: |
+          npx electron tools/packaged.js "$PWD\dist\win-unpacked\Rafiq.exe" shots 2>&1 | Tee-Object shots/packaged.txt
+          exit $LASTEXITCODE
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p shots
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID  commit: $FULL_SHA"
+            echo "play: ${{ steps.play.outcome }}  build: ${{ steps.build.outcome }}  built app: ${{ steps.packaged.outcome }}"
+            echo; grep -hE '^(PASS|FAIL)|FAILED|PASSED' shots/e2e.txt shots/packaged.txt 2>/dev/null
+          } > shots/summary.txt
+          cat shots/summary.txt
+      # Pictures and log.txt go to the private repo only.
+      - name: Results to rafik.gg
+        if: always()
+        shell: bash
+        env: { T: '${{ secrets.SOURCE_TOKEN }}' }
+        run: |
+          cd shots && git init -q -b test-results && git add -A
+          git -c user.name='Rafiq tests' -c user.email='actions@github.com' commit -qm "Results of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID for $FULL_SHA"
+          git push -qf "https://x-access-token:$T@github.com/$SRC" test-results
+      - name: Result on the pull request
+        if: always()
+        shell: bash
+        env: { GH_TOKEN: '${{ secrets.SOURCE_TOKEN }}' }
+        run: |
+          ok=$([ "${{ steps.play.outcome }}" = success ] && [ "${{ steps.packaged.outcome }}" = success ] && echo success || echo failure)
+          p=$(cat shots/e2e.txt shots/packaged.txt 2>/dev/null | grep -c '^PASS'); f=$(cat shots/e2e.txt shots/packaged.txt 2>/dev/null | grep -c '^FAIL')
+          gh api repos/$SRC/statuses/$FULL_SHA -f state=$ok -f context='Whole app on Windows' -f description="${p:-0} passed, ${f:-0} failed (pictures on branch test-results)" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          [ $ok = success ]
