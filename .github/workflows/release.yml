@@ -1,0 +1,92 @@
+# Builds the Windows setup of Rafiq from the private repo rafik.gg and publishes it here, where installed apps update from.
+# Runs here because public repos get GitHub's Windows machines free (the private repo has 2,000 minutes a month).
+# Started by rafik.gg's release.yml after every merge to main that changes the app, with the commit to build.
+# If the version in package.json is already released, the next patch version is used and written back to rafik.gg main.
+# Secret: SOURCE_TOKEN (rafik.gg: contents read and write). Publishing here uses this repo's own token.
+name: Release
+run-name: 'Release from rafik.gg ${{ github.event.client_payload.sha || inputs.sha }}'
+on:
+  repository_dispatch:
+    types: [release]
+  workflow_dispatch:
+    inputs:
+      sha: { description: 'rafik.gg commit to build', required: true, default: main }
+concurrency: { group: release, cancel-in-progress: false }
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: AbdullahAffoura/rafik.gg, ref: "${{ github.event.client_payload.sha || inputs.sha }}", token: '${{ secrets.SOURCE_TOKEN }}', fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - name: Pick the version
+        id: v
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v=$(node -p "require('./package.json').version")
+          # The newest version already published, from where the "latest" link points.
+          last=$(gh api repos/AbdullahAffoura/rafiq-releases/releases/latest --jq .tag_name 2>/dev/null | sed 's/^v//')
+          next=$(node -e "const [a,b]=process.argv.slice(1).map(x=>(x||'0.0.0').split('.').map(Number));const gt=(x,y)=>x[0]-y[0]||x[1]-y[1]||x[2]-y[2];console.log((gt(a,b)>0?a:[b[0],b[1],b[2]+1]).join('.'))" "$v" "$last")
+          echo "package.json: $v, last released: ${last:-none}, this release: $next"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "bumped=$([ "$next" != "$v" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "new=true" >> "$GITHUB_OUTPUT"
+      - name: Use that version
+        if: steps.v.outputs.bumped == 'true'
+        shell: bash
+        run: npm version ${{ steps.v.outputs.version }} --no-git-tag-version --allow-same-version
+      - name: What's new
+        if: steps.v.outputs.new == 'true'
+        shell: bash
+        run: node tools/stamp-notes.mjs ${{ steps.v.outputs.version }} "$RUNNER_TEMP/notes"
+      - run: npm ci
+        if: steps.v.outputs.new == 'true'
+      - name: Tests
+        if: steps.v.outputs.new == 'true'
+        run: npm test
+      - name: Every page draws
+        if: steps.v.outputs.new == 'true'
+        shell: bash
+        run: npm i --no-save --ignore-scripts playwright@1.56.1 && npx playwright install chromium && node tools/ui-smoke.mjs
+      - name: Build
+        if: steps.v.outputs.new == 'true'
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+        run: npx electron-builder --win --publish never
+      # Uploaded as a hidden draft first and only shown once all three files are there, so the "latest" link never points
+      # to a release without its update file (installed apps need latest.yml to find the update).
+      - name: Publish
+        if: steps.v.outputs.new == 'true'
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v=v${{ steps.v.outputs.version }}; R=AbdullahAffoura/rafiq-releases
+          ls -l dist/Rafiq-Setup.exe dist/Rafiq-Setup.exe.blockmap dist/latest.yml
+          N="$RUNNER_TEMP/notes/notes.md"
+          if gh release view "$v" --repo $R >/dev/null 2>&1; then gh release edit "$v" --repo $R --notes-file "$N"; else gh release create "$v" --repo $R --draft --title "Rafiq ${v#v}" --notes-file "$N"; fi
+          for i in 1 2 3; do gh release upload "$v" dist/Rafiq-Setup.exe dist/Rafiq-Setup.exe.blockmap dist/latest.yml --repo $R --clobber && break; echo "upload failed, trying again"; sleep 20; done
+          names=$(gh release view "$v" --repo $R --json assets --jq '[.assets[] | select(.state == "uploaded") | .name] | join(",")')
+          echo "on the release: $names"
+          for f in Rafiq-Setup.exe Rafiq-Setup.exe.blockmap latest.yml; do [[ ",$names," == *",$f,"* ]] || { echo "::error::$f is missing"; exit 1; }; done
+          gh release edit "$v" --repo $R --draft=false --latest
+      # On top of the newest main, so a change merged during the build is never undone. Notes used here are removed.
+      - name: Write the version and What's new back to main
+        if: steps.v.outputs.new == 'true'
+        shell: bash
+        run: |
+          v=${{ steps.v.outputs.version }}
+          for i in 1 2 3; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            [ "$(node -p "require('./package.json').version")" = "$v" ] || npm version "$v" --no-git-tag-version --allow-same-version >/dev/null
+            node tools/stamp-notes.mjs --apply "$RUNNER_TEMP/notes/entry.json"
+            git add -A package.json package-lock.json src/whats-new.json
+            git add -A notes 2>/dev/null || true # the folder may be gone if no note was waiting
+            git diff --cached --quiet && exit 0
+            git -c user.name='Rafiq release' -c user.email='actions@users.noreply.github.com' commit -qm "Rafiq $v [skip ci]"
+            git push -q origin HEAD:main && exit 0
+            sleep 10
+          done
+          echo "::warning::Could not write version $v back to main; the release itself is out."
