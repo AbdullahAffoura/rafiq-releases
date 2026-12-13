@@ -4,7 +4,7 @@
 // Needs RIOT_KEY. Usage: node tools/crowd/collect.mjs <state.json> <out.json>
 // Players are only used to find more matches: none is published. The state file is kept encrypted in GitHub's cache.
 import fs from 'node:fs';
-import { addMatch, emptyTally, Limiter, modeOfMatch, modeOfQueue, publish, QUEUES } from './lib.mjs';
+import { addMatch, emptyTally, Limiter, modeOfMatch, modeOfQueue, publish, QUEUES, readStats } from './lib.mjs';
 
 const KEY = process.env.RIOT_KEY, [statePath = 'crowd-state.json', outPath = 'crowd.json'] = process.argv.slice(2);
 const MINUTES = +(process.env.CROWD_MINUTES || 7), PLATFORMS = (process.env.CROWD_PLATFORMS || 'tr1,euw1,eun1,na1,kr').split(',');
@@ -33,6 +33,9 @@ const version = (await json('https://ddragon.leagueoflegends.com/api/versions.js
 const items = (await json(`https://ddragon.leagueoflegends.com/cdn/${version}/data/en_US/item.json`)).data;
 const isBoots = (id) => !!items[id]?.tags.includes('Boots') && items[id].gold.total > 300;
 const finished = (id) => id >= 400000 || (items[id] && items[id].gold.total >= 2000 && !items[id].tags.includes('Consumable'));
+// Stats of finished items (not boots), to tell a player's build style.
+const stats_ = new Map(Object.entries(items).filter(([id, i]) => i.gold.total >= 2000 && !i.tags.includes('Boots')).map(([id, i]) => [+id, readStats(i.description)]));
+const statOf = (id) => stats_.get(id) ?? null;
 const augs = await json('https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json').catch(() => []);
 const rarityOf = new Map(augs.map((a) => [a.id, String(a.rarity ?? '').replace(/^k/, '').toLowerCase() || null]));
 
@@ -128,7 +131,7 @@ async function collect(routing, people, asked) {
           shape[md] = true;
           console.log(`${md} record: info ${JSON.stringify(odd(m.info))}; player ${JSON.stringify(odd(p))}; missions ${JSON.stringify(p.missions ?? null)}`);
         }
-        if (!m || !addMatch(state.tally, m, finished, isBoots)) {
+        if (!m || !addMatch(state.tally, m, finished, isBoots, statOf)) {
           const v = m?.info?.gameVersion?.split('.').slice(0, 2).join('.'), k = m ? `queue ${m.info?.queueId} version ${v}` : 'no data';
           why[k] = (why[k] ?? 0) + 1;
           if (m && v !== patch) break; // Newest first: the rest of this list is older still.
@@ -152,4 +155,5 @@ fs.writeFileSync(statePath, JSON.stringify(state));
 const out = publish(state.tally, (id) => rarityOf.get(id));
 fs.writeFileSync(outPath, JSON.stringify(out));
 for (const m of Object.keys(state.tally.champ)) console.log(`${m}: ${Object.keys(state.tally.card[m] ?? {}).length} champion+card pairs, ${Object.keys(out.cards[m] ?? {}).length} champions with letters`);
+for (const [m, c] of Object.entries(out.styles ?? {})) console.log(`${m}: build styles for ${Object.keys(c).length} champions, ${Object.values(c).filter((e) => Object.keys(e).length > 1).length} with their own letters, ${(JSON.stringify(c).length / 1024).toFixed(0)} KB`);
 console.log(`patch ${patch}: ${state.tally.matches} matches in total, file ${(fs.statSync(outPath).size / 1024).toFixed(0)} KB`);

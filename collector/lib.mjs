@@ -12,8 +12,29 @@ export const patchOf = (gameVersion) => (/^(\d+)\.(\d+)\./.exec(gameVersion ?? '
 // Arena items have their own ids (3157 -> 223157). Count them under the normal id.
 const base = (id) => (id > 220000 && id < 230000 ? id - 220000 : id);
 
-export const emptyTally = (patch) => ({ format: 1, patch, matches: 0, champ: {}, card: {}, item: {}, cardItem: {}, all: {}, enemy: {}, vs: {}, boots: {} });
-const LISTS = ['champ', 'card', 'item', 'cardItem', 'all', 'enemy', 'vs', 'boots'];
+export const emptyTally = (patch) => ({ format: 1, patch, matches: 0, champ: {}, card: {}, item: {}, cardItem: {}, all: {}, enemy: {}, vs: {}, boots: {}, style: {}, sCard: {}, sItem: {} });
+const LISTS = ['champ', 'card', 'item', 'cardItem', 'all', 'enemy', 'vs', 'boots', 'style', 'sCard', 'sItem'];
+export const STYLES = ['tank', 'ap', 'ad'];
+
+// Item stats from a Data Dragon description, the same reading as the app's static.js (kept apart: only tools/crowd is
+// copied to the public repo). A test checks that both give the same style.
+const STATS = { Health: 'hp', Armor: 'armor', 'Magic Resist': 'mr', 'Critical Strike Chance%': 'crit', 'Attack Damage': 'ad', 'Ability Power': 'ap', 'Attack Speed%': 'as' };
+export function readStats(desc) {
+  const out = {};
+  for (const [, n, pct, name] of (/<stats>([\s\S]*?)<\/stats>/.exec(desc ?? '')?.[1] ?? '').matchAll(/<attention>\s*([\d.]+)(%?)\s*<\/attention>\s*([A-Za-z ]+)/g)) { const k = STATS[name.trim() + pct]; if (k) out[k] = (out[k] ?? 0) + +n; }
+  return out;
+}
+/** How a player built, from their finished items: 'tank', 'ap', 'ad' or null when unclear. Same rule as styleOf in the app. stat(id) -> stats or null (boots and cheap items give null). */
+export function styleOfItems(ids, stat) {
+  let tank = 0, ap = 0, ad = 0;
+  for (const id of ids) {
+    const st = stat(id);
+    if (!st) continue;
+    tank += (st.armor ?? 0) + (st.mr ?? 0) + (st.hp ?? 0) / 12; ap += (st.ap ?? 0) * 0.9; ad += (st.ad ?? 0) * 1.5 + (st.crit ?? 0) + (st.as ?? 0) * 0.8;
+  }
+  const top = Math.max(tank, ap, ad);
+  return top < 40 ? null : top === tank ? 'tank' : top === ap ? 'ap' : 'ad';
+}
 
 /** How well one player did, from 0 to 1. Mayhem: won or not. Arena: place 1 of 8 is 1, place 8 is 0. */
 export function result(mode, p) {
@@ -23,8 +44,11 @@ export function result(mode, p) {
 }
 const bump = (o, k, r) => { const x = (o[k] ??= [0, 0]); x[0]++; x[1] += r; };
 
-/** Adds one match. finished(id) says whether an item is a finished item worth counting, boots(id) whether it is boots. Returns false when skipped. */
-export function addMatch(t, match, finished, boots = () => false) {
+/**
+ * Adds one match. finished(id) says whether an item is a finished item worth counting, boots(id) whether it is boots,
+ * stat(id) an item's stats for telling the build style (null for boots and cheap items). Returns false when skipped.
+ */
+export function addMatch(t, match, finished, boots = () => false, stat = () => null) {
   const info = match?.info, mode = modeOfMatch(info);
   if (!mode || patchOf(info.gameVersion) !== t.patch || info.gameDuration < 300) return false; // Remakes say nothing.
   for (const m of LISTS) (t[m] ??= {})[mode] ??= {}; // Also fills in older saved tallies.
@@ -49,6 +73,13 @@ export function addMatch(t, match, finished, boots = () => false) {
     const ids = [0, 1, 2, 3, 4, 5].map((i) => base(p[`item${i}`])), kept = ids.some((x) => x > 0 && boots(x)), big = items.filter((x) => !boots(x)).length;
     if (big >= 6 || (big >= 5 && kept)) bump(t.boots[mode], `${c}:${kept ? 'b' : 'n'}`, r);
     for (const i of items) bump(t.item[mode], `${c}:${i}`, r);
+    // The same again for the way this player built (tank, AP or AD), so a player can follow the style they picked.
+    const st = styleOfItems(items, stat);
+    if (st) {
+      bump(t.style[mode], `${c}:${st}`, r);
+      for (const a of cards) bump(t.sCard[mode], `${c}:${st}:${a}`, r);
+      for (const i of items) bump(t.sItem[mode], `${c}:${st}:${i}`, r);
+    }
     for (const a of cards) for (const i of items) { const k = `${c}:${a}:${i}`; t.cardItem[mode][k] = (t.cardItem[mode][k] ?? 0) + 1; }
   }
   t.matches++;
@@ -96,6 +127,7 @@ export function publish(t, rarity) {
       if (Object.keys(W).length) out.withCard[mode][c] = W;
     }
   }
+  out.styles = styles(t, rarity);
   out.vs = matchups(t);
   // Per champion: whether players who sold their boots late did at least as well as those who kept them.
   out.sellBoots = {};
@@ -104,6 +136,41 @@ export function publish(t, rarity) {
     for (const c of new Set(Object.keys(b).map((k) => k.split(':')[0]))) {
       const kept = b[`${c}:b`], sold = b[`${c}:n`];
       if (kept?.[0] >= 30 && sold?.[0] >= 30) m[c] = sold[1] / sold[0] >= kept[1] / kept[0] - 0.01;
+    }
+  }
+  return out;
+}
+
+/**
+ * Per champion, how many players build each style (shares in %, from 10% and 30 games) and, for a style with enough games
+ * that is not already nearly everyone's, its own card and item letters.
+ * Out: { mode: { champId: { share: { tank: 31, ap: 64 }, ap: { cards: {S: [..]}, items: {...} } } } }
+ */
+export function styles(t, rarity, { minShare = 10, minN = 30, letN = 60, maxShare = 85 } = {}) {
+  const out = {};
+  for (const mode of Object.keys(t.style ?? {})) {
+    const by = {};
+    for (const [k, v] of Object.entries(t.style[mode])) { const [c, st] = k.split(':'); (by[c] ??= {})[st] = v; }
+    const cards = {}, items = {};
+    for (const [k, v] of Object.entries(t.sCard?.[mode] ?? {})) { const [c, st, a] = k.split(':'); ((cards[`${c}:${st}`] ??= [])).push([a, v]); }
+    for (const [k, v] of Object.entries(t.sItem?.[mode] ?? {})) { const [c, st, i] = k.split(':'); ((items[`${c}:${st}`] ??= [])).push([i, v]); }
+    const m = (out[mode] = {});
+    for (const [c, sts] of Object.entries(by)) {
+      const total = Object.values(sts).reduce((a, x) => a + x[0], 0), e = { share: {} };
+      for (const st of STYLES) {
+        const x = sts[st];
+        if (!x) continue;
+        const pct = Math.round((100 * x[0]) / total);
+        if (pct < minShare || x[0] < minN) continue;
+        e.share[st] = pct;
+        if (x[0] < letN || pct > maxShare) continue;
+        const avg = x[1] / x[0], groups = {}, L = {};
+        for (const [a, [cn, cw]] of cards[`${c}:${st}`] ?? []) (groups[rarity(+a) ?? 'other'] ??= []).push([a, cn, cw, avg]);
+        for (const g of Object.values(groups)) for (const [k, ids] of Object.entries(letters(g))) (L[k] ??= []).push(...ids);
+        const I = letters((items[`${c}:${st}`] ?? []).map(([i, [cn, cw]]) => [i, cn, cw, avg]));
+        if (Object.keys(L).length || Object.keys(I).length) e[st] = { cards: L, items: I };
+      }
+      if (Object.keys(e.share).length) m[c] = e;
     }
   }
   return out;
