@@ -4,7 +4,9 @@
 # What was collected so far is kept between runs in this repo's Actions cache, encrypted with the Riot key.
 name: Crowd letters
 on:
-  schedule: [{ cron: '*/10 * * * *' }]
+  # GitHub's timer is often late or skipped, so each run also starts the next one (see the last job). The timer restarts the chain if it breaks.
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
       minutes: { description: 'How long to collect (minutes)', default: '7' }
@@ -88,3 +90,13 @@ jobs:
           cd out && git init -q -b data && git add -A
           git -c user.name='Rafiq data' -c user.email='actions@users.noreply.github.com' commit -qm "Letters $(date -u '+%F %H:%M')"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" data
+  next:
+    needs: [publish]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env: { GH_TOKEN: '${{ github.token }}', HAS_KEY: "${{ secrets.RIOT_KEY != '' }}" }
+    steps:
+      - name: Start the next run
+        if: env.HAS_KEY == 'true'
+        run: gh workflow run crowd.yml -R "$GITHUB_REPOSITORY" --ref main
