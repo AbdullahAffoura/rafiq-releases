@@ -11,6 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       sha: { description: 'rafik.gg commit to build', required: true, default: main }
+      dry: { description: 'Try only: build and check, publish nothing', type: boolean, default: false }
 concurrency: { group: release, cancel-in-progress: false }
 permissions: { contents: write }
 jobs:
@@ -43,23 +44,46 @@ jobs:
         if: steps.v.outputs.new == 'true'
         shell: bash
         run: node tools/stamp-notes.mjs ${{ steps.v.outputs.version }} "$RUNNER_TEMP/notes"
+      # Electron, the setup maker's tools and the test browser are kept between runs instead of downloaded each time.
+      - uses: actions/cache@v4
+        if: steps.v.outputs.new == 'true'
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+            ~/AppData/Local/ms-playwright
+          key: release-tools-${{ hashFiles('package-lock.json') }}-pw1.56.1
+          restore-keys: release-tools-
       - run: npm ci
         if: steps.v.outputs.new == 'true'
+      # The page check (the slowest part, ~1.5 min) runs beside the tests and the build on the same machine; Publish
+      # waits for it and stops if any page broke. Playwright goes in npm's global folder (ui-smoke.mjs looks there) so
+      # it never ends up inside the app.
+      - name: Start the page check
+        if: steps.v.outputs.new == 'true'
+        shell: bash
+        run: |
+          npm i -g --ignore-scripts playwright@1.56.1
+          nohup bash -c 'playwright install chromium && node tools/ui-smoke.mjs; echo $? > "$RUNNER_TEMP/pages.code"' > "$RUNNER_TEMP/pages.txt" 2>&1 < /dev/null &
       - name: Tests
         if: steps.v.outputs.new == 'true'
         run: npm test
-      - name: Every page draws
-        if: steps.v.outputs.new == 'true'
-        shell: bash
-        run: npm i --no-save --ignore-scripts playwright@1.56.1 && npx playwright install chromium && node tools/ui-smoke.mjs
       - name: Build
         if: steps.v.outputs.new == 'true'
         env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
         run: npx electron-builder --win --publish never
+      - name: Every page draws
+        if: steps.v.outputs.new == 'true'
+        shell: bash
+        run: |
+          for i in $(seq 600); do [ -f "$RUNNER_TEMP/pages.code" ] && break; sleep 1; done
+          cat "$RUNNER_TEMP/pages.txt"
+          code=$(cat "$RUNNER_TEMP/pages.code" 2>/dev/null || echo timeout); echo "page check: $code"
+          [ "$code" = 0 ]
       # Uploaded as a hidden draft first and only shown once all three files are there, so the "latest" link never points
       # to a release without its update file (installed apps need latest.yml to find the update).
       - name: Publish
-        if: steps.v.outputs.new == 'true'
+        if: steps.v.outputs.new == 'true' && !inputs.dry
         shell: bash
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
@@ -74,7 +98,7 @@ jobs:
           gh release edit "$v" --repo $R --draft=false --latest
       # On top of the newest main, so a change merged during the build is never undone. Notes used here are removed.
       - name: Write the version and What's new back to main
-        if: steps.v.outputs.new == 'true'
+        if: steps.v.outputs.new == 'true' && !inputs.dry
         shell: bash
         run: |
           v=${{ steps.v.outputs.version }}
