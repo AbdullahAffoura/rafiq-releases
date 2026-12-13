@@ -56,7 +56,7 @@ jobs:
           restore-keys: release-tools-
       - run: npm ci
         if: steps.v.outputs.new == 'true'
-      # The page check (the slowest part, ~1.5 min) runs beside the tests and the build on the same machine; Publish
+      # The page check (~30 s) runs beside the tests and the build on the same machine; Publish
       # waits for it and stops if any page broke. Playwright goes in npm's global folder (ui-smoke.mjs looks there) so
       # it never ends up inside the app.
       - name: Start the page check
