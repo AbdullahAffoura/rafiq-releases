@@ -1,4 +1,0 @@
-mayhem: 9 changes, 9 with Arabic; names not found: none
-arena: no section in https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-24-notes
-tft 19.1 (set 0): 25 changes, 0 with Arabic; names not found: none
-wrote out/patch.json: 7602 bytes

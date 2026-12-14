@@ -1,5 +1,5 @@
-// Once a day on GitHub (rafiq-releases, crowd.yml job `patch`): reads Riot's newest League and TFT patch notes, in English and
-// Arabic, and writes what changed for ARAM: Mayhem, Arena and TFT (buffed, nerfed, new, changed) to patch.json for the app.
+// Once a day on GitHub (rafiq-releases, crowd.yml job `patch`): reads Riot's newest League patch notes (English and Arabic)
+// and TFT patch notes (English), and writes what changed for ARAM: Mayhem, Arena and TFT (buffed, nerfed, new, changed) to patch.json for the app.
 // Only Riot's own pages and game data (Data Dragon, CommunityDragon). Checks robots.txt, asks slowly, says who it is.
 // No key needed. Usage: node tools/crowd/patch.mjs <out.json>. When nothing could be read, no file is written (the old one stays).
 import fs from 'node:fs';
@@ -39,7 +39,7 @@ const arabic = (u) => u.replace('/en-us/', '/ar-ae/');
 const log = (...a) => console.log(...a);
 
 const version = (await get(`${DD}/api/versions.json`, 'json'))[0], patch = version.split('.').slice(0, 2).join('.');
-const out = { format: 1, at: new Date().toISOString().slice(0, 10), patch, lol: null, tft: null };
+const out = { format: 1, at: new Date().toISOString(), patch, lol: null, tft: null };
 
 // ---- League: Mayhem and Arena -------------------------------------------------------------------------------------------
 try {
@@ -78,9 +78,8 @@ try {
   const files = Object.fromEntries(await Promise.all([['units', 'tft-champion'], ['traits', 'tft-trait'], ['augments', 'tft-augments'], ['items', 'tft-item']]
     .map(async ([k, f]) => [k, await get(`${DD}/cdn/${version}/data/en_US/${f}.json`, 'json').catch(() => ({ data: {} }))])));
   const { set, names } = tftNames(files);
-  const en = blocks(await get(notes.url)), ar = await get(arabic(notes.url)).then(blocks).catch((e) => { log('arabic TFT notes:', e.message); return null; });
-  const r = tftChanges(en, ar, names);
-  log(`tft ${label} (set ${set}): ${r.entries.length} changes, ${r.entries.filter((e) => e.ar).length} with Arabic; names not found: ${r.missed.join(', ') || 'none'}`);
+  const r = tftChanges(blocks(await get(notes.url)), names);
+  log(`tft ${label} (set ${set}): ${r.entries.length} changes; names not found: ${r.missed.join(', ') || 'none'}`);
   if (r.entries.length) out.tft = { label, set, url: notes.url, date: notes.date, entries: r.entries };
 } catch (e) { log('TFT notes skipped:', e.message); }
 

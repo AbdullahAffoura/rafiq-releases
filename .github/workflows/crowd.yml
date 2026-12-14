@@ -1,5 +1,5 @@
 # Learns from everyone's Arena, ARAM: Mayhem and TFT games every 10 minutes and publishes letters (no numbers, no players)
-# to the data branch, where the Rafiq app reads them. The code in collector/ is copied from the private repo rafik.gg.
+# to the data branch (job `patch`: what Riot's patch notes changed, every 6 hours, patch.json), where the Rafiq app reads them. The code in collector/ is copied from the private repo rafik.gg.
 # Secrets: RIOT_KEY (League key). Optional: TFT_RIOT_KEY (a key registered for TFT), CROWD_SEEDS (Riot IDs, "name#tag,...").
 # What was collected so far is kept between runs in this repo's Actions cache, encrypted with the Riot key.
 name: Crowd letters
@@ -71,8 +71,23 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: env.HAS_KEY == 'true'
         with: { name: tft, path: tft.json, retention-days: 1, if-no-files-found: ignore }
+  # What Riot's patch notes say changed (Mayhem, Arena, TFT). Riot's pages, no key. Only every 6 hours, not every 10 minutes.
+  patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Read the newest patch notes
+        run: |
+          at=$(curl -sf "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/data/patch.json" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{console.log(JSON.parse(s).at||'')}catch{console.log('')}})" || true)
+          if [ -n "$at" ] && [ $(( $(date -u +%s) - $(date -u -d "$at" +%s 2>/dev/null || echo 0) )) -lt 21600 ]; then echo "read at $at, less than 6 hours ago"; exit 0; fi
+          node collector/patch.mjs patch.json
+      - uses: actions/upload-artifact@v4
+        with: { name: patch, path: patch.json, retention-days: 1, if-no-files-found: ignore }
   publish:
-    needs: [lol, tft]
+    needs: [lol, tft, patch]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

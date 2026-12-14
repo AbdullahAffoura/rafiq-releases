@@ -154,40 +154,46 @@ export function leagueEntries(sec) {
 
 // ---- TFT -----------------------------------------------------------------------------------------------------------------
 const TFT_GROUP = [[/trait/i, 'traits'], [/unit|champion|\bcost\b/i, 'units'], [/augment/i, 'augments'], [/item|artifact|emblem/i, 'items'], [/balance/i, 'mixed']];
-/** Entries from TFT notes: every level-2 or level-4 heading about traits, units, augments, items or balance. */
-export function tftEntries(bl, known) {
+/** The page cut at every heading down to level 4: [{text, body}]. The part before the first heading is left out. */
+export function segments(bl) {
   const out = [];
-  let group = null, intro = '', cur = null;
-  const find = (s) => known(s); // -> {group, name} or null
   for (const b of bl) {
-    if (b.type === 'h') {
-      const hit = TFT_GROUP.find(([re]) => re.test(b.text.slice(0, 40)));
-      group = b.level <= 4 && hit && !/bug|known issue|cosmetic|performance/i.test(b.text.slice(0, 30)) ? hit[1] : b.level <= 2 ? null : group;
-      intro = group ? b.text : ''; cur = null;
-      continue;
-    }
-    if (!group) continue;
+    if (b.type === 'h' && b.level <= 4) out.push({ text: b.text, level: b.level, body: [] });
+    else out.at(-1)?.body.push(b);
+  }
+  return out;
+}
+/** Which kind of TFT change a heading is about (traits, units, augments, items, mixed), or null. */
+export function tftGroup(text) {
+  const t = text.slice(0, 40);
+  if (/bug|known issue|cosmetic|performance|related/i.test(t)) return null;
+  return TFT_GROUP.find(([re]) => re.test(t))?.[1] ?? null;
+}
+/**
+ * Entries of one part of the TFT notes: names with their changes under them. `known(text)` -> {group, name} or null tells
+ * names apart from other lines ("Sona Total Mana: 220 → 240" is about Sona). Without it every name is taken as it is.
+ */
+export function tftPart(seg, group, known = () => null) {
+  const out = [];
+  let intro = seg.text, cur = null;
+  const start = (txt) => { const k = known(txt); cur = { group: k?.group ?? (group === 'mixed' ? null : group), name: k?.name ?? txt.replace(/\s*[:.]$/, ''), lines: [], intro }; out.push(cur); };
+  for (const b of seg.body) {
     if (b.type === 'p') { intro += ' ' + b.text; continue; }
     if (b.type !== 'li') continue;
-    if (b.kids.length) {
-      // "Garen" with its changes listed under it.
-      const k = find(b.text);
-      cur = { group: k?.group ?? (group === 'mixed' ? null : group), name: k?.name ?? b.text, lines: [], intro };
-      out.push(cur);
-      for (const x of b.kids) { cur.lines.push(x.text); for (const y of x.kids) cur.lines.push(y.text); }
-    } else if (/(⇒|→|->)/.test(b.text)) {
-      // "Sona Total Mana: 220 → 240", or a line under the name above it.
-      const k = find(b.text);
-      if (k && (!cur || norm(k.name) !== norm(cur.name))) { cur = { group: k.group, name: k.name, lines: [], intro }; out.push(cur); }
-      if (cur) cur.lines.push(k ? b.text.slice(b.text.toLowerCase().indexOf(k.name.toLowerCase()) + k.name.length).replace(/^\s*[:-]?\s*/, '') || b.text : b.text);
-    } else {
-      // A name on its own line, with its changes on the next lines.
-      const k = find(b.text);
-      cur = { group: k?.group ?? (group === 'mixed' ? null : group), name: k?.name ?? b.text, lines: [], intro };
-      out.push(cur);
-    }
+    if (b.kids.length) { start(b.text); for (const x of b.kids) { cur.lines.push(x.text); for (const y of x.kids) cur.lines.push(y.text); } continue; }
+    if (!/(⇒|→|⇐|->)/.test(b.text)) { start(b.text); continue; }
+    const k = known(b.text);
+    if (k && (!cur || norm(k.name) !== norm(cur.name))) start(k.name);
+    if (cur) cur.lines.push(k ? b.text.slice(Math.max(0, b.text.toLowerCase().indexOf(k.name.toLowerCase())) + k.name.length).replace(/^\s*[:-]?\s*/, '') || b.text : b.text);
   }
-  return out.filter((e) => e.group && e.lines.length && e.name.length <= 60).map(({ intro: i, ...e }) => ({ ...e, kind: kindOf(e.name, e.lines, i) }));
+  return out;
+}
+/** All TFT entries of a page: [{group, name, lines, kind}]. */
+export function tftEntries(bl, known) {
+  return segments(bl).flatMap((seg) => {
+    const g = tftGroup(seg.text);
+    return g ? tftPart(seg, g, known) : [];
+  }).filter((e) => e.group && e.lines.length && e.name.length <= 60).map(({ intro, ...e }) => ({ ...e, kind: kindOf(e.name, e.lines, intro) }));
 }
 
 // ---- Output --------------------------------------------------------------------------------------------------------------
@@ -197,18 +203,6 @@ const short = (l) => (l.length > 140 ? `${l.slice(0, 137)}…` : l);
 export function entry(e, ids, ar = null) {
   return { g: e.group, ids, k: e.kind, name: e.name, en: e.lines.slice(0, 4).map(short), ...(ar?.lines?.length ? { ar: ar.lines.slice(0, 4).map(short), nameAr: ar.name } : {}) };
 }
-/** Pairs English entries with the Arabic page's entries: same group, same order, same number of lines. */
-export function pairArabic(en, ar) {
-  if (!ar?.length) return en.map(() => null);
-  const by = (l) => { const m = new Map(); for (const e of l) { const k = `${e.group}`; m.set(k, [...(m.get(k) ?? []), e]); } return m; };
-  const A = by(ar), seen = new Map();
-  return en.map((e) => {
-    const i = seen.get(e.group) ?? 0; seen.set(e.group, i + 1);
-    const x = A.get(e.group)?.[i];
-    return x && x.lines.length === e.lines.length && (A.get(e.group)?.length === en.filter((y) => y.group === e.group).length) ? x : null;
-  });
-}
-
 const WINRATE = /win ?rate|pick ?rate|نسبة الفوز/i;
 /** Checks a finished file: right shape, short, and never a win rate. Returns a list of problems (empty = fine). */
 export function checkPatch(o) {
@@ -252,8 +246,8 @@ export function leagueMode(enSec, arSec, ids) {
   return { entries: out.slice(0, 120), missed };
 }
 
-/** TFT changes with Data Dragon ids. `names` = {units, traits, augments, items}: [[name, id], ...] for the current set. */
-export function tftChanges(enBl, arBl, names) {
+/** TFT changes with Data Dragon ids. Riot's Arabic TFT notes are laid out differently, so lines stay in English (names come translated from Data Dragon in the app). `names` = {units, traits, augments, items}: [[name, id], ...] for the current set. */
+export function tftChanges(enBl, names) {
   const groups = Object.entries(names).flatMap(([g, l]) => l.map(([n, id]) => ({ g, n, k: norm(n), id })));
   const long = [...groups].sort((a, b) => b.k.length - a.k.length);
   const known = (s) => {
@@ -261,21 +255,19 @@ export function tftChanges(enBl, arBl, names) {
     const hit = groups.find((x) => x.k === k) ?? long.find((x) => x.k.length >= 3 && k.startsWith(x.k));
     return hit ? { group: hit.g, name: hit.n } : null;
   };
-  const en = tftEntries(enBl, known), ar = arBl ? tftEntries(arBl, () => null) : [], out = [], seen = new Set(), missed = [];
-  // The Arabic page is read without names, so its entries line up with ours only when both lists have the same shape.
-  const same = ar.length === en.length && ar.every((x, i) => x.lines.length === en[i].lines.length);
+  const en = tftEntries(enBl, known), out = [], seen = new Set(), missed = [];
   en.forEach((e, i) => {
     const k = norm(e.name), ids = [...new Set(groups.filter((x) => x.g === e.group && x.k === k).map((x) => x.id))];
     if (!ids.length) { missed.push(e.name); return; }
     if (seen.has(`${e.group}:${k}`)) return;
-    seen.add(`${e.group}:${k}`); out.push(entry(e, ids, same ? ar[i] : null));
+    seen.add(`${e.group}:${k}`); out.push(entry(e, ids));
   });
   return { entries: out.slice(0, 120), missed };
 }
 
 /** The newest TFT set's names in Data Dragon's TFT files (ids like TFT19_Garen): older sets' names are left out. */
 export function tftNames(files) {
-  const setOf = (id) => +(/^TFT(\d+)_/i.exec(id)?.[1] ?? 0);
+  const setOf = (id) => Math.max(0, ...(String(id).match(/\d+/g) ?? []).map(Number).filter((n) => n >= 10 && n <= 60));
   const top = Math.max(0, ...Object.keys(files.units?.data ?? {}).map(setOf));
   const pick = (f, newest) => Object.values(f?.data ?? {}).filter((x) => x?.name && (!newest || setOf(x.id) === top)).map((x) => [x.name, x.id]);
   return { set: top, names: { units: pick(files.units, true), traits: pick(files.traits, true), augments: pick(files.augments, false), items: pick(files.items, false) } };
