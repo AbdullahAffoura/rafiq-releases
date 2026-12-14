@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://teamfighttactics.leagueoflegends.com/sitemap_index.xml
+ 
