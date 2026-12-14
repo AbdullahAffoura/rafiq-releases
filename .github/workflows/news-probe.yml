@@ -1,0 +1,37 @@
+name: News probe (temporary)
+on: { push: { branches: [probe-news-tmp] } }
+permissions: { contents: write }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p s && cd s
+          UA='RafiqNewsBot/0.1 (+https://github.com/AbdullahAffoura/rafiq-releases)'
+          g(){ code=$(curl -sL -A "$UA" -m 60 -o "$1" -w '%{http_code}' "$2"); echo "$code $(stat -c %s "$1" 2>/dev/null) $2" >> status.txt; }
+          g lol-list.html https://www.leagueoflegends.com/en-us/news/game-updates/
+          g lol-26-24.html https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-24-notes/
+          g lol-26-23.html https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-23-notes/
+          g tft-list.html https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/
+          g cd-versions.json https://raw.communitydragon.org/json/
+          g cd-arena-latest.json https://raw.communitydragon.org/latest/cdragon/arena/en_us.json
+          g cd-cherry-latest.json https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json
+          g cd-tft-latest.json https://raw.communitydragon.org/latest/cdragon/tft/en_us.json
+          g reddit-aram.json 'https://www.reddit.com/r/ARAM/new.json?limit=5'
+          g reddit-rss.xml 'https://www.reddit.com/r/TeamfightTactics/new/.rss'
+          g wiki.json 'https://wiki.leagueoflegends.com/en-us/api.php?action=query&list=recentchanges&format=json&rclimit=5'
+          g robots-lol.txt https://www.leagueoflegends.com/robots.txt
+          g robots-tft.txt https://teamfighttactics.leagueoflegends.com/robots.txt
+          g robots-reddit.txt https://www.reddit.com/robots.txt
+          g robots-wiki.txt https://wiki.leagueoflegends.com/robots.txt
+          g robots-cd.txt https://raw.communitydragon.org/robots.txt
+          cat status.txt
+          # versioned cdragon folders: pick two newest numeric
+          python3 -c "import json;v=[x['name'] for x in json.load(open('cd-versions.json')) if x['name'][0].isdigit()];v.sort(key=lambda s:[int(p) for p in s.split('.')]);print(' '.join(v[-3:]))" > vers.txt || true
+          cat vers.txt
+          for v in $(cat vers.txt); do g cd-arena-$v.json https://raw.communitydragon.org/$v/cdragon/arena/en_us.json; g cd-cherry-$v.json https://raw.communitydragon.org/$v/plugins/rcp-be-lol-game-data/global/default/v1/cherry-augments.json; g cd-tft-$v.json https://raw.communitydragon.org/$v/cdragon/tft/en_us.json; done
+          cat status.txt
+          find . -size +40M -delete; gzip -9 *.json
+      - run: |
+          git add s && git -c user.name=probe -c user.email=a@b commit -qm samples && git push -q origin HEAD
