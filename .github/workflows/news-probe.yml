@@ -1,0 +1,19 @@
+name: News probe (temporary)
+on: { push: { branches: [claude/project-thread-qdwpio], paths: ['.github/workflows/news-probe.yml'] } }
+permissions: { contents: write }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p s && cd s
+          UA='RafiqPatchNotes/1.0 (+https://github.com/AbdullahAffoura/rafiq-releases)'
+          g(){ curl -sL -A "$UA" -m 60 -o "$1" "$2"; echo "$? $(stat -c %s "$1") $2"; }
+          g tft-19-1.html https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-19-1
+          g tft-18-7.html https://teamfighttactics.leagueoflegends.com/en-us/news/game-updates/teamfight-tactics-patch-18-7
+          g lol-26-20.html https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-20-notes/
+          g lol-26-16.html https://www.leagueoflegends.com/en-us/news/game-updates/league-of-legends-patch-26-16-notes/
+          g dd.json https://ddragon.leagueoflegends.com/api/versions.json
+          gzip -9 *.html
+      - run: git add s && git -c user.name=probe -c user.email=a@b commit -qm samples2 && git push -q origin HEAD
