@@ -13,6 +13,8 @@ export function assetName(file) {
 const KINDS = { champion_icons: 'champ', items: 'item', augments: 'aug' };
 /** The page as a flat list: texts, pictures (champ/item/aug), and the board's rows and cells. */
 export function tokens(html) {
+  // A star badge above a unit (one gold shape with a star drawn per star level) becomes a marker before it is dropped with the other drawings.
+  html = html.replace(/<svg[^>]*viewBox="0 0 46 14"[\s\S]*?<\/svg>/g, (m) => `<i data-stars="${Math.max(0, (m.match(/<path/g) ?? []).length - 1)}"></i>`);
   const out = [], body = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<svg[\s\S]*?<\/svg>|<!--[\s\S]*?-->/g, '');
   // Tags with their quoted attributes (texts may hold ">", as in "Kayn > Tank > Katarina items").
   const tag = /<\/?[a-zA-Z][^\s>\/]*(?:\s+[^\s=>\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*\s*\/?>/g;
@@ -23,6 +25,7 @@ export function tokens(html) {
     const t = m[0], src = /\ssrc="https:\/\/assets\.tftacademy\.com\/(?:champions\/)?(champion_icons|items|augments)\/([^"]+)"/.exec(t);
     if (src && t.startsWith('<img')) { out.push({ k: KINDS[src[1]], n: assetName(src[2]) }); continue; }
     const asset = /\sdata-asset="([^"]+)"/.exec(t); if (asset) out.push({ k: 'mark', n: asset[1] });
+    const stars = /\sdata-stars="(\d)"/.exec(t); if (stars && +stars[1]) out.push({ k: 'stars', n: +stars[1] });
     const cls = /\sclass="(-mt-1 flex w-full flex-row|relative aspect-square max-h-25|relative h-full w-full relative aspect-square)/.exec(t);
     if (cls) out.push({ k: cls[1].startsWith('-mt') ? 'row' : cls[1].startsWith('relative h-full') ? 'cell' : 'empty' });
   }
@@ -31,19 +34,21 @@ export function tokens(html) {
 }
 /** Champions, each with the items drawn under it. */
 function units(list) {
-  const out = [];
+  const out = []; let star = 0;
   for (const x of list) {
-    if (x.k === 'champ') out.push({ n: x.n, items: [] });
+    if (x.k === 'stars') star = x.n;
+    else if (x.k === 'champ') { out.push({ n: x.n, items: [], ...(star ? { star } : {}) }); star = 0; }
     else if (x.k === 'item' && out.length) out.at(-1).items.push(x.n);
   }
   return out;
 }
 /** The positioning example: 4 rows of 7, front row first. y = 4 is the front row (as the app draws it). */
 function grid(list) {
-  const out = []; let row = -1, col = -1;
+  const out = []; let row = -1, col = -1, star = 0;
   for (const x of list) {
     if (x.k === 'row') { row++; col = -1; } else if (x.k === 'empty' || x.k === 'cell') col++;
-    else if (x.k === 'champ' && row >= 0 && col >= 0) out.push({ n: x.n, items: [], x: col + 1, y: 4 - row });
+    else if (x.k === 'stars') star = x.n;
+    else if (x.k === 'champ' && row >= 0 && col >= 0) { out.push({ n: x.n, items: [], x: col + 1, y: 4 - row, ...(star ? { star } : {}) }); star = 0; }
     else if (x.k === 'item' && out.length) out.at(-1).items.push(x.n);
   }
   return out.every((u) => u.x >= 1 && u.x <= 7 && u.y >= 1 && u.y <= 4) ? out : [];
@@ -80,7 +85,7 @@ export function compPage(html) {
   const words = (n) => part(n).filter((x) => x.k === 'text' && !/^[SABCX]$/.test(x.n) && !['Copy comp', 'Open in Builder', 'Copy team code', 'Close Button'].includes(x.n)).map((x) => x.n).join(' ').trim();
   const board = units(T.slice(close >= 0 ? close + 1 : copy, first));
   const place = grid(part('Positioning Example'));
-  for (const u of board) { const p = place.find((q) => q.n === u.n && !q.used); if (p) { p.used = true; u.x = p.x; u.y = p.y; } }
+  for (const u of board) { const p = place.find((q) => q.n === u.n && !q.used); if (p) { p.used = true; u.x = p.x; u.y = p.y; if (p.star && !u.star) u.star = p.star; } }
   const stages = ['Stage 2', 'Stage 3', 'Stage 4', 'Stage 5'].map((s) => ({ s: s.slice(6), t: words(s) })).filter((x) => x.t);
   return {
     name, style: styleOf(style), styleText: style ?? null, hard: diff ? diff.replace(/[()]/g, '').trim().toLowerCase() : null, augs, augPrio: prio,
