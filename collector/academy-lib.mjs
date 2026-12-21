@@ -130,3 +130,61 @@ export function checkAcademy(o) {
   const ok = o.comps.filter((c) => c.units.length >= 5 && c.plan.en.length);
   return { ok: ok.length >= 5 && ok.length >= o.comps.length * 0.6, good: ok.length, all: o.comps.length };
 }
+
+// ---- What this set's champions, traits and augments do ----
+// TFT Academy's public tables page (tftacademy.com/tools/tables/augment-tier-odds) carries the set's champions (ability, traits),
+// traits (what each level gives) and augments (text, and at which stages each one can be offered: "2-1", "3-2", "4-2") inside the page.
+const COLOR = { colorMagic: 'ap', colorPhysical: 'ad', colorHealth: 'heal', colorStat: 'stat', colorTrue: 'true' };
+/** Riot's text with its tags -> plain text where numbers keep a light mark: "{ap:90/135/200}". Unknown numbers become "?". */
+export function setText(s) {
+  if (!s) return '';
+  let t = decode(String(s)).replace(/\r/g, '');
+  t = t.replace(/<TFTCurveTable\b[^>]*\/?>(?:\s*\/\s*<TFTCurveTable\b[^>]*\/?>)*/g, '?');
+  for (let i = 0; i < 3; i++) {
+    t = t.replace(/<stat\b[^>]*type="([a-z]+)"[^>]*>([^<]*)<\/stat>/gi, (m, k, v) => (v.trim() ? `{${k.toLowerCase()}:${v.trim()}}` : ''));
+    t = t.replace(/<(color\w+)\b[^>]*>([^<]*)<\/\1>/g, (m, k, v) => (v.trim() ? (/\d/.test(v) ? `{${COLOR[k] ?? 'stat'}:${v.trim()}}` : v) : ''));
+  }
+  t = t.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '');
+  return t.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+/** The embedded lists of a page: data-url -> body. */
+export function embedded(html) {
+  const out = {};
+  for (const m of html.matchAll(/<script[^>]*data-url="([^"]*)"[^>]*>([\s\S]*?)<\/script>/g)) {
+    try { const d = JSON.parse(m[2]); out[decode(m[1]).replace(/\?.*$/, '')] = typeof d.body === 'string' ? JSON.parse(d.body) : d.body; } catch {}
+  }
+  return out;
+}
+/** The set's data, keyed by Riot's ids (as in Data Dragon: "DA_Elise19", "DA_Arcanist19"). null when the page has none. */
+export function setData(html) {
+  const e = embedded(html), C = e['/api/assets/champions']?.champions, T = e['/api/assets/traits']?.traits, A = e['/api/assets/augments']?.augments;
+  if (!Array.isArray(C) || !Array.isArray(T)) return null;
+  const tid = Object.fromEntries(T.map((x) => [x.id, x.apiName]));
+  const champs = {}, traits = {}, augments = {};
+  for (const c of C) {
+    if (!c?.apiName || !(c.cost > 0)) continue; // 0 cost = instruments, idols and level markers, not champions.
+    const ability = setText(c.ability);
+    champs[c.apiName] = { name: c.name, role: c.role || null, traits: (c.traits ?? []).map((i) => tid[i]).filter(Boolean),
+      ability: ability ? { name: setText(c.abilityName) || null, text: ability } : null,
+      stats: c.stats ? { hp: c.stats.hp, mana: c.stats.mana, manaStart: c.stats.manaStart, ad: c.stats.ad, as: c.stats.as, ar: c.stats.ar, mr: c.stats.mr } : null };
+  }
+  for (const x of T) {
+    if (!x?.apiName) continue;
+    traits[x.apiName] = { name: x.name, type: x.type || null, desc: setText(x.description), breakpoints: x.breakpoints ?? [],
+      effects: (x.effects ?? []).map(setText).filter((l) => l && (/\d/.test(l.replace(/^\(\d+\)/, '')) || !/^\(\d+\)/.test(l))) };
+  }
+  for (const x of A ?? []) {
+    if (!x?.apiName || x.disabled) continue;
+    augments[x.apiName] = { name: x.name, desc: setText(x.description), stages: (x.stages ?? []).filter((s) => /^\d-\d$/.test(s)), tier: [1, 2, 3].includes(x.tier) ? x.tier : null };
+  }
+  const set = C.find((c) => c.set)?.set ?? null;
+  return Object.keys(champs).length >= 20 ? { set, champs, traits, augments } : null;
+}
+/** Every English text of the set data (for the Arabic list). */
+export function setTexts(d) {
+  const out = new Set();
+  for (const c of Object.values(d?.champs ?? {})) { if (c.role) out.add(c.role); if (c.ability?.name) out.add(c.ability.name); if (c.ability?.text) out.add(c.ability.text); }
+  for (const x of Object.values(d?.traits ?? {})) { if (x.desc) out.add(x.desc); for (const l of x.effects) out.add(l); }
+  for (const x of Object.values(d?.augments ?? {})) if (x.desc) out.add(x.desc);
+  return [...out];
+}
