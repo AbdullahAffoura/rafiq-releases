@@ -3,7 +3,7 @@
 // Checks robots.txt, says who it is, one page every 2 seconds. Usage: node tools/crowd/academy.mjs <out.json>.
 // When too little could be read (the site changed), no file is written and the old one stays.
 import fs from 'node:fs';
-import { checkAcademy, compPage, guideOf, patchOf, tierList } from './academy-lib.mjs';
+import { checkAcademy, compPage, guideOf, patchOf, setData, setTexts, tierList } from './academy-lib.mjs';
 
 const [outPath = 'tft-academy.json'] = process.argv.slice(2);
 const UA = 'RafiqTFTGuides/1.0 (+https://github.com/AbdullahAffoura/rafiq-releases; every 6 hours)';
@@ -40,7 +40,15 @@ for (const e of entries) {
   } catch (err) { console.log(`  ${e.slug}: ${err.message}`); }
 }
 const set = /^set-(\d+)-/.exec(entries[0]?.slug ?? '')?.[1] ?? null;
-const out = { source: 'tftacademy', site: SITE, set, patch, read: new Date().toISOString(), comps };
+// What the set's champions, traits and augments do, and when each augment can be offered (one more page).
+let units = null;
+try { units = setData(await get('/tools/tables/augment-tier-odds')); } catch (err) { console.log(`  set data: ${err.message}`); }
+if (units) {
+  let ar = {}; try { ar = JSON.parse(fs.readFileSync(new URL('../../src/main/tft-set-ar.json', import.meta.url), 'utf8')); } catch {}
+  const fresh = setTexts(units).filter((s) => !ar[s]);
+  console.log(`set ${units.set}: ${Object.keys(units.champs).length} champions, ${Object.keys(units.traits).length} traits, ${Object.keys(units.augments).length} augments, ${fresh.length} texts without Arabic`);
+}
+const out = { source: 'tftacademy', site: SITE, set, patch, read: new Date().toISOString(), comps, units };
 const c = checkAcademy(out);
 console.log(`${c.good} of ${c.all} comps usable`);
 if (!c.ok) { console.log('too little read, keeping the old file'); process.exit(0); }
